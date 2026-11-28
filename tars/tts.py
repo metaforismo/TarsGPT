@@ -11,9 +11,9 @@ import logging
 import os
 import subprocess
 import shutil
-import tempfile
 from . import audio
 from .config import Settings
+from .util import discard, nonempty, temp_path
 
 log = logging.getLogger("tars.tts")
 
@@ -71,20 +71,30 @@ def _elevenlabs(text: str, s: Settings) -> str:
               "voice_settings": {"stability": 0.55, "similarity_boost": 0.8}},
         timeout=60)
     r.raise_for_status()
-    path = tempfile.mktemp(suffix=".mp3", prefix="tars_tts_")
+    path = temp_path(suffix=".mp3", prefix="tars_tts_")
     with open(path, "wb") as f:
         f.write(r.content)
-    return path
+    if nonempty(path):
+        return path
+    discard(path)
+    return None
 
 
 def _openai(text: str, s: Settings) -> str:
     from openai import OpenAI
     client = OpenAI(api_key=s.openai_api_key)
-    path = tempfile.mktemp(suffix=".mp3", prefix="tars_tts_")
-    with client.audio.speech.with_streaming_response.create(
-            model="gpt-4o-mini-tts", voice="onyx", input=text) as resp:
-        resp.stream_to_file(path)
-    return path
+    path = temp_path(suffix=".mp3", prefix="tars_tts_")
+    try:
+        with client.audio.speech.with_streaming_response.create(
+                model="gpt-4o-mini-tts", voice="onyx", input=text) as resp:
+            resp.stream_to_file(path)
+    except Exception:
+        discard(path)   # don't leak a half-written file; the chain moves on
+        raise
+    if nonempty(path):
+        return path
+    discard(path)
+    return None
 
 
 def _piper(text: str, s: Settings) -> str | None:
@@ -93,19 +103,23 @@ def _piper(text: str, s: Settings) -> str | None:
     exe = shutil.which("piper")
     if not exe or not s.piper_voice:
         return None
-    path = tempfile.mktemp(suffix=".wav", prefix="tars_tts_")
+    path = temp_path(suffix=".wav", prefix="tars_tts_")
     result = subprocess.run([exe, "--model", s.piper_voice, "--output_file", path],
                             input=text.encode(), capture_output=True, timeout=60)
-    import os
-    ok = result.returncode == 0 and os.path.exists(path) and os.path.getsize(path) > 0
-    return path if ok else None
+    if result.returncode == 0 and nonempty(path):
+        return path
+    discard(path)
+    return None
 
 
 def _espeak(text: str, s: Settings) -> str | None:
     exe = shutil.which("espeak-ng") or shutil.which("espeak")
     if not exe:
         return None
-    path = tempfile.mktemp(suffix=".wav", prefix="tars_tts_")
-    subprocess.run([exe, "-v", s.language, "-p", "20", "-s", "150",
-                    "-w", path, text], check=False)
-    return path
+    path = temp_path(suffix=".wav", prefix="tars_tts_")
+    result = subprocess.run([exe, "-v", s.language, "-p", "20", "-s", "150",
+                             "-w", path, text], check=False, capture_output=True)
+    if result.returncode == 0 and nonempty(path):
+        return path
+    discard(path)   # e.g. unknown voice for the language: report failure,
+    return None     # don't hand the player an empty file

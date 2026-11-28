@@ -1,21 +1,24 @@
 """Hybrid conversation memory.
 
 - Short-term: a rolling window of recent turns, kept verbatim.
-- Long-term: notes TARS chooses to remember, persisted to data/memory.json.
+- Long-term: notes TARS chooses to remember, persisted to data/memory.json
+  (the recent conversation lives in data/turns.json: it changes every
+  message, the notes - with their large embeddings - only rarely).
   Each note is stored with an embedding (OpenAI text-embedding-3-small) and
   retrieved by cosine similarity against the current user message; with no
   API key it falls back to keyword-overlap scoring, fully offline.
 """
-import json
 import logging
 import math
 import threading
 import time
 from .config import DATA_DIR, Settings
+from .util import atomic_write_json, read_json
 
 log = logging.getLogger("tars.memory")
 
 MEMORY_FILE = DATA_DIR / "memory.json"
+TURNS_FILE = DATA_DIR / "turns.json"
 SHORT_TERM_TURNS = 20   # user+assistant pairs kept verbatim
 RELEVANT_NOTES = 8      # notes injected per conversation turn
 
@@ -32,20 +35,21 @@ class Memory:
     # ---------- persistence ----------
 
     def _load(self):
-        if MEMORY_FILE.exists():
-            try:
-                stored = json.loads(MEMORY_FILE.read_text())
-                self.notes = stored.get("notes", [])
-                # the conversation survives restarts too
-                self.turns = stored.get("turns", [])[-SHORT_TERM_TURNS * 2:]
-            except (json.JSONDecodeError, OSError):
-                self.notes = []
+        stored = read_json(MEMORY_FILE, {})
+        self.notes = stored.get("notes", []) if isinstance(stored, dict) else []
+        turns = read_json(TURNS_FILE, None)
+        if turns is None and isinstance(stored, dict):
+            turns = stored.get("turns", [])   # pre-1.5 layout: one file
+        self.turns = (turns or [])[-SHORT_TERM_TURNS * 2:]
 
-    def _save(self):
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        MEMORY_FILE.write_text(json.dumps({"notes": self.notes,
-                                           "turns": self.turns},
-                                          indent=2, ensure_ascii=False))
+    # Two files, compact JSON: a chat message rewrites only the small turns
+    # file instead of every note's 1536-float embedding (~23 MB at 500
+    # notes, twice per exchange - slow and hard on a Pi's SD card).
+    def _save_turns(self):
+        atomic_write_json(TURNS_FILE, self.turns)
+
+    def _save_notes(self):
+        atomic_write_json(MEMORY_FILE, {"notes": self.notes})
 
     # ---------- short term ----------
 
@@ -53,12 +57,12 @@ class Memory:
         with self._lock:
             self.turns.append({"role": role, "content": content})
             self.turns = self.turns[-SHORT_TERM_TURNS * 2:]
-            self._save()
+            self._save_turns()
 
     def clear(self):
         with self._lock:
             self.turns = []
-            self._save()
+            self._save_turns()
 
     # ---------- long term ----------
 
@@ -68,7 +72,7 @@ class Memory:
         with self._lock:
             self.notes.append(entry)
             self.notes = self.notes[-500:]
-            self._save()
+            self._save_notes()
 
     def relevant_notes(self, query: str, k: int = RELEVANT_NOTES) -> list[dict]:
         with self._lock:
@@ -78,7 +82,10 @@ class Memory:
         q_emb = self._embed(query)
         scored = []
         for n in notes:
-            if q_emb and n.get("emb"):
+            # vectors from a different embedding model (e.g. after changing
+            # TARS_EMBEDDING_MODEL) have another dimension: comparing them
+            # would silently truncate - fall back to keywords for that note
+            if q_emb and n.get("emb") and len(n["emb"]) == len(q_emb):
                 score = _cosine(q_emb, n["emb"])
             else:
                 score = _keyword_overlap(query, n["note"])
@@ -120,7 +127,7 @@ class Memory:
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
     na = math.sqrt(sum(x * x for x in a))
     nb = math.sqrt(sum(x * x for x in b))
     return dot / (na * nb) if na and nb else 0.0

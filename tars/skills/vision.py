@@ -5,8 +5,8 @@ Tries the Raspberry Pi camera tools first, then any USB webcam via OpenCV.
 import base64
 import shutil
 import subprocess
-import tempfile
 from . import skill
+from ..util import discard, nonempty, temp_path
 
 
 def _capture_from_url(url: str) -> str | None:
@@ -16,17 +16,18 @@ def _capture_from_url(url: str) -> str | None:
         import cv2
     except ImportError:
         return None
-    path = tempfile.mktemp(suffix=".jpg", prefix="tars_eye_")
+    path = temp_path(suffix=".jpg", prefix="tars_eye_")
     try:
         cam = cv2.VideoCapture(url, cv2.CAP_FFMPEG,
                                [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 4000,
                                 cv2.CAP_PROP_READ_TIMEOUT_MSEC, 4000])
         ok, frame = cam.read()
         cam.release()
-        if ok and cv2.imwrite(path, frame):
+        if ok and cv2.imwrite(path, frame) and nonempty(path):
             return path
     except Exception:
         pass
+    discard(path)
     return None
 
 
@@ -39,24 +40,24 @@ def capture() -> str | None:
         path = _capture_from_url(settings.camera_url)
         if path:
             return path
-    path = tempfile.mktemp(suffix=".jpg", prefix="tars_eye_")
+    path = temp_path(suffix=".jpg", prefix="tars_eye_")
     for tool, args in (("rpicam-still", ["-n", "--immediate", "-o"]),
                        ("libcamera-still", ["-n", "--immediate", "-o"]),
                        ("fswebcam", ["--no-banner"])):
         if shutil.which(tool):
             result = subprocess.run([tool, *args, path], capture_output=True, timeout=20)
-            if result.returncode == 0:
+            if result.returncode == 0 and nonempty(path):
                 return path
     try:
         import cv2
         cam = cv2.VideoCapture(0)
         ok, frame = cam.read()
         cam.release()
-        if ok:
-            cv2.imwrite(path, frame)
+        if ok and cv2.imwrite(path, frame) and nonempty(path):
             return path
     except ImportError:
         pass
+    discard(path)   # every capture route failed: don't leave an empty file
     return None
 
 

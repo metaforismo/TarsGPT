@@ -23,6 +23,11 @@ from .speakerid import SpeakerID
 from .speech import Speaker
 from .voice import VoiceLoop
 
+# release codenames, in order (see CONTRIBUTING): the current one is
+# tars.__codename__; the identity test checks it is one of these
+CODENAMES = ("Endurance", "Gargantua", "Lazarus", "Miller", "Mann",
+             "Edmunds", "Cooper", "Murph")
+
 BANNER = r"""
   _____  _    ____  ____
  |_   _|/ \  |  _ \/ ___|    TarsGPT {version} · {codename}

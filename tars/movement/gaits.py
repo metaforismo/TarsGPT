@@ -5,12 +5,12 @@ re-lift the torso quickly ("bump") so TARS pivots over its legs and lands with
 the torso flush to the floor - this keeps the gait working across surfaces
 with different friction.
 """
-import json
 import logging
 import math
 import threading
 from .driver import ServoDriver
 from ..config import DATA_DIR, Settings
+from ..util import atomic_write_json, read_json
 
 log = logging.getLogger("tars.gaits")
 
@@ -37,6 +37,10 @@ class Gaits:
         self.gp = dict(DEFAULT_GAIT_PARAMS)
         self._load_gait_params()
         self._lock = threading.Lock()  # one whole-body move at a time
+        # emergency stop: set by the fall watchdog. Every servo write checks
+        # it, so a move already in progress stops at its next tick instead
+        # of straining against the floor. Cleared by neutral() (recovery).
+        self._estop = threading.Event()
         self.arm = dict(port_main=self.p["port_main"], star_main=self.p["star_main"],
                         port_forearm=self.p["port_forearm"], star_forearm=self.p["star_forearm"],
                         port_hand=self.p["port_hand"], star_hand=self.p["star_hand"])
@@ -45,22 +49,22 @@ class Gaits:
     # ---------- gait parameters (learned or hand-tuned) ----------
 
     def _load_gait_params(self):
-        if GAIT_PARAMS_FILE.exists():
-            try:
-                stored = json.loads(GAIT_PARAMS_FILE.read_text())
-                self.gp.update({k: float(v) for k, v in stored.items()
-                                if k in DEFAULT_GAIT_PARAMS})
-                log.info("loaded learned gait parameters from %s", GAIT_PARAMS_FILE)
-            except (json.JSONDecodeError, OSError, ValueError) as e:
-                log.warning("ignoring bad gait params file: %s", e)
+        stored = read_json(GAIT_PARAMS_FILE, {})
+        if not isinstance(stored, dict) or not stored:
+            return
+        try:
+            self.gp.update({k: float(v) for k, v in stored.items()
+                            if k in DEFAULT_GAIT_PARAMS})
+            log.info("loaded learned gait parameters from %s", GAIT_PARAMS_FILE)
+        except (TypeError, ValueError) as e:
+            log.warning("ignoring bad gait params file: %s", e)
 
     def apply_gait_params(self, params: dict):
         self.gp.update({k: float(v) for k, v in params.items()
                         if k in DEFAULT_GAIT_PARAMS})
 
     def save_gait_params(self):
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        GAIT_PARAMS_FILE.write_text(json.dumps(self.gp, indent=2))
+        atomic_write_json(GAIT_PARAMS_FILE, self.gp, indent=2)
 
     # ---------- primitives ----------
 
@@ -77,11 +81,15 @@ class Gaits:
 
     def _sweep(self, channel: int, start: int, end: int, delay: float):
         steps = abs(end - start)
+        if self._estop.is_set():
+            return
         if steps == 0:
             self.d.set_pwm(channel, end)
             return
         direction = 1 if end > start else -1
         for i in range(1, steps + 1):
+            if self._estop.is_set():
+                return
             self.d.set_pwm(channel, start + direction * i)
             self.d.sleep(self._eased_delay(delay, i, steps))
 
@@ -93,6 +101,8 @@ class Gaits:
         if steps == 0:
             return
         for i in range(1, steps + 1):
+            if self._estop.is_set():
+                return
             self.d.set_pwm(ch_a, start_a + round((end_a - start_a) * i / steps))
             self.d.set_pwm(ch_b, start_b + round((end_b - start_b) * i / steps))
             self.d.sleep(self._eased_delay(delay, i, steps))
@@ -213,8 +223,15 @@ class Gaits:
                 t2.join()
                 self._posed = False
 
+    @property
+    def stopped(self) -> bool:
+        """True while the emergency stop is engaged (TARS has fallen)."""
+        return self._estop.is_set()
+
     def neutral(self):
-        """Drive everything to the calibrated neutral stance."""
+        """Drive everything to the calibrated neutral stance. This is also
+        the recovery path: it releases the emergency stop."""
+        self._estop.clear()
         with self._lock:
             self.d.set_pwm(self.s.ch_center_lift, self.p["neutral_height"])
             self.d.set_pwm(self.s.ch_port_drive, self.p["neutral_port"])
@@ -226,12 +243,29 @@ class Gaits:
                 self.d.set_pwm(ch, self.p[key])
 
     def relax_legs(self):
-        """Stop driving the locomotion servos (lift + both drives). Used by
-        the fall watchdog: a fallen TARS straining against the floor strips
-        gears and cooks servos."""
-        for channel in (self.s.ch_center_lift, self.s.ch_port_drive,
-                        self.s.ch_star_drive):
+        """Emergency stop + stop driving the locomotion servos. Used by the
+        fall watchdog: a fallen TARS straining against the floor strips
+        gears and cooks servos. Deliberately does not wait for the motion
+        lock first: the stop flag makes any running move bail out at its
+        next tick; once it has (bounded wait), relax again in case it
+        squeezed in one last write."""
+        self._estop.set()
+        legs = (self.s.ch_center_lift, self.s.ch_port_drive, self.s.ch_star_drive)
+        for channel in legs:
             self.d.relax(channel)
+        if self._lock.acquire(timeout=2):
+            self._lock.release()
+            for channel in legs:
+                self.d.relax(channel)
+
+    def set_channel(self, channel: int, value: int):
+        """A single raw servo write (web calibration), serialized with whole-
+        body moves and refused during an emergency stop."""
+        if self._estop.is_set():
+            return False
+        with self._lock:
+            self.d.set_pwm(channel, max(self.SAFE_MIN, min(self.SAFE_MAX, value)))
+        return True
 
     # ---------- arms ----------
 
@@ -243,9 +277,12 @@ class Gaits:
         direction: +1 / -1. Port joints are mirrored, so +1 decreases their PWM.
         Clamped to SAFE_MIN..SAFE_MAX so repeated nudges cannot force a servo
         past its mechanical stop."""
+        if self._estop.is_set():
+            return
         sign = -1 if joint.startswith("port") else 1
-        self.arm[joint] = max(self.SAFE_MIN,
-                              min(self.SAFE_MAX,
-                                  self.arm[joint] + sign * direction * amount))
-        ch = getattr(self.s, f"ch_{joint}")
-        self.d.set_pwm(ch, self.arm[joint])
+        with self._lock:
+            self.arm[joint] = max(self.SAFE_MIN,
+                                  min(self.SAFE_MAX,
+                                      self.arm[joint] + sign * direction * amount))
+            ch = getattr(self.s, f"ch_{joint}")
+            self.d.set_pwm(ch, self.arm[joint])

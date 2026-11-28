@@ -139,9 +139,12 @@ disagree.) Balance is defended at three levels:
 1. **Trained** — the stability tax and fall penalties below shape the gait
    itself toward not falling.
 2. **At runtime** — with the MPU-6050 installed, a **fall watchdog** checks
-   attitude every 2 s: a confirmed fall relaxes the leg servos (straining
-   against the floor strips gears), announces it, and re-arms automatically
-   when you set TARS upright.
+   attitude every 2 s: a confirmed fall engages an **emergency stop** -
+   any move already in progress halts at its next servo tick, the leg
+   servos relax (straining against the floor strips gears), TARS announces
+   it (and pings Discord if configured), and every movement except
+   `neutral` is refused. Set TARS upright: the watchdog sends `neutral`,
+   which releases the stop. You can also send `neutral` yourself.
 3. **Stability-first training preset** — weigh smoothness and robustness
    harder than raw speed:
 
@@ -254,8 +257,12 @@ CRT scanlines, blinking cursor — plus an animated waveform tied to the voice
 state: chattering bars while speaking, a synced pulse while listening, a
 chase while thinking and a slow breathe when idle. The name pulses while
 TARS is listening.
-Localhost is exempt from the dashboard password, so the kiosk works even
-with `TARS_WEB_PASSWORD` set.
+With `TARS_WEB_PASSWORD` set, the robot's own screen still works: requests
+from localhost may read `/display` and `/api/status` without logging in -
+and nothing else, so an SSH tunnel or reverse proxy (which also arrive
+from 127.0.0.1) can't bypass the password. Independently of the password,
+the dashboard refuses state-changing requests coming from other websites
+(cross-origin `POST`s), so a page you visit can't drive the robot.
 
 ## Writing a skill (the whole point)
 
@@ -294,7 +301,7 @@ Restart. That's it — no registration files, no dispatch chain to edit. The LLM
 
 ## Configuration reference
 
-All via `.env` (see `.env.example`): `OPENAI_API_KEY`, `TARS_LLM_BASE_URL`, `TARS_MODEL`, `TARS_EMBEDDING_MODEL`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `TARS_PIPER_VOICE`, `TARS_LANGUAGE`, `TARS_WAKE_WORD`, `TARS_ACK` (the "Yes?" spoken after the wake word: auto/off/custom), `TARS_FOLLOWUP_WINDOW`, `TARS_TTS`, `TARS_STT`, `TARS_SIM`, `TARS_GAMEPAD`, `TARS_WEB_PORT`, `TARS_WEB_PASSWORD`, `HA_URL`, `HA_TOKEN`, `TARS_MUSIC_DIR`. Personality and PWM calibration persist in `data/settings.json`; long-term memory (with embeddings) in `data/memory.json`.
+All via `.env` (see `.env.example`): `OPENAI_API_KEY`, `TARS_LLM_BASE_URL`, `TARS_MODEL`, `TARS_EMBEDDING_MODEL`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `TARS_PIPER_VOICE`, `TARS_LANGUAGE`, `TARS_WAKE_WORD`, `TARS_ACK` (the "Yes?" spoken after the wake word: auto/off/custom), `TARS_FOLLOWUP_WINDOW`, `TARS_TTS`, `TARS_STT`, `TARS_SIM`, `TARS_GAMEPAD`, `TARS_WEB_PORT`, `TARS_WEB_PASSWORD`, `HA_URL`, `HA_TOKEN`, `TARS_MUSIC_DIR`. Personality and PWM calibration persist in `data/settings.json`; long-term memory (with embeddings) in `data/memory.json`, the recent conversation in `data/turns.json`. All files are written atomically: a power cut mid-save can't wipe them, and an unreadable file is renamed `*.corrupt-<time>` instead of being overwritten.
 
 ## Autostart on boot
 

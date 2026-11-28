@@ -8,12 +8,12 @@ not failed: run `tars --doctor` first for configuration problems.
 import math
 import os
 import struct
-import tempfile
 import time
 import wave
 from dataclasses import dataclass
 
 from .config import Settings
+from .util import temp_path
 
 OK, SKIP = "ok", "skip"
 MARKS = {OK: "[ OK ]", SKIP: "[SKIP]"}
@@ -28,7 +28,7 @@ class Result:
 
 def _test_wav(seconds: float = 1.0, rate: int = 16000) -> str:
     """A short spoken-band test tone (440 Hz) for timing STT."""
-    path = tempfile.mktemp(suffix=".wav", prefix="tars_bench_")
+    path = temp_path(suffix=".wav", prefix="tars_bench_")
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)

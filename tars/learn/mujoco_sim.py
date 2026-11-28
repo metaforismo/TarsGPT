@@ -112,7 +112,7 @@ class MujocoDriver:
         self._actuators = {s.ch_center_lift: 0, s.ch_port_drive: 1,
                            s.ch_star_drive: 2}
         self._ranges = list(zip(self.m.actuator_ctrlrange[:, 0],
-                                self.m.actuator_ctrlrange[:, 1]))
+                                self.m.actuator_ctrlrange[:, 1], strict=True))
         hinge_rate = HINGE_MAX_RATE * speed_scale
         # per-actuator (raise_rate, drop_rate); +ctrl on the slider = torso down
         self._rates = [(SLIDE_RAISE_RATE * speed_scale,

@@ -6,16 +6,18 @@ import os
 import secrets
 import shutil
 import subprocess
-import tempfile
 import threading
+from urllib.parse import urlparse
 from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 
 from .. import __codename__, __version__, characters, stt, tts
 from ..config import DATA_DIR, Settings
 from ..llm import Brain
+from ..personality import LANG_NAMES
 from ..skills.system import read_battery, read_cpu_temp, battery_percent
 from ..voice import VoiceLoop
+from ..util import discard, nonempty, temp_path
 
 log = logging.getLogger("tars.web")
 STATIC = Path(__file__).parent / "static"
@@ -41,11 +43,20 @@ def _to_wav(path: str) -> str | None:
     """Convert browser audio (webm/ogg) to 16 kHz mono wav for offline STT."""
     if not shutil.which("ffmpeg"):
         return None
-    out = tempfile.mktemp(suffix=".wav", prefix="tars_web_")
+    out = temp_path(suffix=".wav", prefix="tars_web_")
     result = subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-i", path,
          "-ar", "16000", "-ac", "1", out], capture_output=True)
-    return out if result.returncode == 0 else None
+    if result.returncode == 0 and nonempty(out):
+        return out
+    discard(out)
+    return None
+
+
+# Without a password the robot's own kiosk screen (localhost) needs no
+# login - but ONLY for the read-only display: anything tunnelled through
+# 127.0.0.1 (ssh -L, a reverse proxy, tailscale serve) must not bypass auth.
+LOCAL_KIOSK_ROUTES = {("GET", "/display"), ("GET", "/api/status")}
 
 
 def create_app(s: Settings, brain: Brain, gaits, voice: VoiceLoop) -> Flask:
@@ -53,14 +64,23 @@ def create_app(s: Settings, brain: Brain, gaits, voice: VoiceLoop) -> Flask:
     sessions: set[str] = set()
 
     @app.before_request
-    def auth_gate():
-        """Optional shared-password login (set TARS_WEB_PASSWORD)."""
+    def guard():
+        """1) Cross-site protection, always on: browsers send an Origin
+        header with every cross-origin POST (forms and no-cors fetches
+        included), so a page on another site can't drive the robot.
+        Clients without an Origin (curl, TarsClient) are unaffected.
+        2) Optional shared-password login (TARS_WEB_PASSWORD)."""
+        if request.method == "POST":
+            origin = request.headers.get("Origin")
+            if origin and urlparse(origin).netloc != request.host:
+                return jsonify(error="cross-origin request refused"), 403
         if not s.web_password:
             return None
-        if request.remote_addr == "127.0.0.1":
-            return None  # the robot's own kiosk screen never needs login
         if request.path in ("/", "/display", "/api/login") \
                 or request.path.startswith("/images/"):
+            return None
+        if request.remote_addr in ("127.0.0.1", "::1") and \
+                (request.method, request.path) in LOCAL_KIOSK_ROUTES:
             return None
         token = request.cookies.get("tars_session", "")
         if token in sessions:
@@ -71,7 +91,8 @@ def create_app(s: Settings, brain: Brain, gaits, voice: VoiceLoop) -> Flask:
     def login():
         if not s.web_password:
             return jsonify(ok=True)
-        if (request.json or {}).get("password", "") != s.web_password:
+        given = str((request.json or {}).get("password", ""))
+        if not secrets.compare_digest(given.encode(), s.web_password.encode()):
             return jsonify(error="wrong password"), 403
         token = secrets.token_hex(16)
         sessions.add(token)
@@ -134,6 +155,9 @@ def create_app(s: Settings, brain: Brain, gaits, voice: VoiceLoop) -> Flask:
         if action not in ("step_forward", "turn_left", "turn_right",
                           "strafe_left", "strafe_right", "pose", "neutral"):
             return jsonify(error="unknown action"), 400
+        if gaits.stopped and action != "neutral":
+            return jsonify(error="emergency stop engaged: set TARS upright, "
+                                 "then send neutral"), 409
         threading.Thread(target=getattr(gaits, action), daemon=True).start()
         return jsonify(ok=True, action=action)
 
@@ -150,13 +174,15 @@ def create_app(s: Settings, brain: Brain, gaits, voice: VoiceLoop) -> Flask:
             return jsonify(error="need integer channel and value"), 400
         if not 0 <= channel <= 15:
             return jsonify(error="channel out of range"), 400
+        key = body.get("save_as")
+        # validate everything BEFORE touching a servo
+        if key is not None and (not isinstance(key, str) or key not in s.pwm):
+            return jsonify(error=f"unknown calibration key {key!r}"), 400
         if gaits is None:
             return jsonify(error="no hardware"), 503
-        gaits.d.set_pwm(channel, value)
-        key = body.get("save_as")
+        if not gaits.set_channel(channel, value):
+            return jsonify(error="emergency stop engaged"), 409
         if key:
-            if key not in s.pwm:
-                return jsonify(error=f"unknown calibration key {key}"), 400
             s.pwm[key] = value
             s.save()
         return jsonify(ok=True, channel=channel, value=value,
@@ -168,13 +194,27 @@ def create_app(s: Settings, brain: Brain, gaits, voice: VoiceLoop) -> Flask:
 
     @app.post("/api/settings")
     def set_settings():
-        body = request.json or {}
+        body = request.json if isinstance(request.json, dict) else {}
+        updates = {}
+        # validate the whole request first: no half-applied changes, no 500s
         for key in ("humor", "honesty", "sarcasm"):
             if key in body:
-                setattr(s, key, max(0, min(100, int(body[key]))))
-        for key in ("robot_name", "wake_word", "language"):
-            if key in body and body[key]:
-                setattr(s, key, str(body[key]))
+                try:
+                    updates[key] = max(0, min(100, int(body[key])))
+                except (TypeError, ValueError):
+                    return jsonify(error=f"{key} must be a number 0-100"), 400
+        for key in ("robot_name", "wake_word"):
+            if body.get(key):
+                value = str(body[key]).strip()
+                if not 0 < len(value) <= 40:
+                    return jsonify(error=f"{key} must be 1-40 characters"), 400
+                updates[key] = value.lower() if key == "wake_word" else value
+        if body.get("language"):
+            if body["language"] not in LANG_NAMES:
+                return jsonify(error=f"language must be one of {sorted(LANG_NAMES)}"), 400
+            updates["language"] = body["language"]
+        for key, value in updates.items():
+            setattr(s, key, value)
         s.save()
         return jsonify(s.public())
 
@@ -213,7 +253,7 @@ def create_app(s: Settings, brain: Brain, gaits, voice: VoiceLoop) -> Flask:
         if upload is None:
             return jsonify(error="no audio file"), 400
         suffix = Path(upload.filename or "clip.webm").suffix or ".webm"
-        raw = tempfile.mktemp(suffix=suffix, prefix="tars_web_")
+        raw = temp_path(suffix=suffix, prefix="tars_web_")
         upload.save(raw)
         wav = None
         try:

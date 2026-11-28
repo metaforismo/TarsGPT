@@ -25,6 +25,7 @@ from tars.speech import Speaker  # noqa: E402
 from tars.llm import Brain  # noqa: E402
 from tars.voice import VoiceLoop  # noqa: E402
 from tars.web.server import create_app  # noqa: E402
+from tars.util import temp_path  # noqa: E402
 
 EXPECTED_SKILLS = {"move", "remember", "recall", "set_personality", "set_timer",
                    "look", "system_status", "learn_fact", "query_facts",
@@ -139,7 +140,7 @@ def _tone_wav(freqs, seconds=1.0, rate=16000):
     t = np.arange(int(rate * seconds)) / rate
     sig = sum(np.sin(2 * np.pi * f * t) * a for f, a in freqs)
     sig = (sig / np.abs(sig).max() * 20000).astype(np.int16)
-    path = tempfile.mktemp(suffix=".wav", prefix="tars_voicegen_")
+    path = temp_path(suffix=".wav", prefix="tars_voicegen_")
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
@@ -517,14 +518,13 @@ def test_camera_scale_calibration():
     from tars.learn.vision_reward import (save_camera_scale, load_camera_scale,
                                           CAMERA_SCALE_FILE)
     from tars.learn.__main__ import calibrate_camera
-    import tempfile
     rng = np.random.default_rng(3)
     scene = (rng.random((120, 160)) * 255).astype(np.uint8)
 
     def frame_writer(images):
         frames = iter(images)
         def capture():
-            path = tempfile.mktemp(suffix=".png", prefix="tars_cal_")
+            path = temp_path(suffix=".png", prefix="tars_cal_")
             cv2.imwrite(path, next(frames))
             return path
         return capture
@@ -971,7 +971,11 @@ def test_setup_banner_and_status_flag():
 def test_release_identity():
     import subprocess
     import tars
-    assert tars.__codename__ == "Endurance"
+    # consistency, not a hard-coded name: every surface that shows the
+    # codename must show the CURRENT one (catches a forgotten MOTD/site)
+    assert tars.__codename__ and tars.__codename__[0].isupper()
+    from tars.app import CODENAMES
+    assert tars.__codename__ in CODENAMES
     out = subprocess.run([sys.executable, "-m", "tars.app", "--version"],
                          capture_output=True, text=True,
                          cwd=Path(__file__).resolve().parent.parent,
@@ -985,10 +989,47 @@ def test_release_identity():
     status = app.test_client().get("/api/status").json
     assert status["version"] == tars.__version__
     assert status["codename"] == tars.__codename__
-    assert "ENDURANCE" in open("deploy/os-stage/00-tarsgpt/files/motd").read()
+    upper = tars.__codename__.upper()
+    assert upper in open("deploy/os-stage/00-tarsgpt/files/motd").read()
+    assert upper in open("site/tars3d.js").read()
     assert "files/motd" in open("deploy/os-stage/00-tarsgpt/02-run.sh").read()
     from tars.app import BANNER
     assert "{codename}" in BANNER
+
+
+def test_os_stage_matches_pigen_semantics():
+    """Mirror pi-gen's build.sh rules for our custom stage, so the image
+    build can't break silently again:
+      - prerun.sh / NN-run.sh run only if EXECUTABLE ([ -x ]), else skipped
+      - NN-run-chroot.sh content is piped INTO the chroot (on_chroot < file),
+        where on_chroot does not exist - it must not call it
+    Executable bits are checked in the git index too: that is what CI and
+    the action's checkout actually see."""
+    import glob
+    import subprocess
+    stage = Path("deploy/os-stage")
+    must_exec = [stage / "prerun.sh"] + [Path(p) for p in glob.glob(
+        str(stage / "*" / "[0-9][0-9]-run.sh"))]
+    assert len(must_exec) >= 2, must_exec
+    index = subprocess.run(["git", "ls-files", "-s", "deploy/os-stage"],
+                           capture_output=True, text=True).stdout
+    modes = {line.split()[3]: line.split()[0] for line in index.splitlines()}
+    for script in must_exec:
+        assert os.access(script, os.X_OK), f"{script} not executable"
+        assert modes.get(str(script)) == "100755", \
+            f"{script} not executable in git ({modes.get(str(script))})"
+    for chroot_script in glob.glob(str(stage / "*" / "[0-9][0-9]-run-chroot.sh")):
+        code = [ln for ln in open(chroot_script).read().splitlines()
+                if ln.strip() and not ln.strip().startswith("#")]
+        assert not any("on_chroot" in ln for ln in code), \
+            f"{chroot_script} calls on_chroot but already runs inside the chroot"
+        assert subprocess.run(["bash", "-n", chroot_script]).returncode == 0
+    import yaml
+    workflow = yaml.safe_load(open(".github/workflows/os-image.yml"))
+    build = next(s for s in workflow["jobs"]["build-image"]["steps"]
+                 if "pi-gen-action" in s.get("uses", ""))["with"]
+    assert build.get("release", "trixie") == "trixie", \
+        "pi-gen's current branch targets trixie"
 
 
 def test_os_appliance_artifacts():
@@ -1002,6 +1043,274 @@ def test_os_appliance_artifacts():
     build = next(s for s in steps if "pi-gen-action" in s.get("uses", ""))
     assert "./deploy/os-stage" in build["with"]["stage-list"]
     assert open("deploy/os-stage/EXPORT_IMAGE").read().strip()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for the independent code review (each fails on the old code)
+# ---------------------------------------------------------------------------
+
+def test_speech_preserves_every_sentence():
+    """The splitter used to drop everything after a short merged fragment:
+    'No. Yes. Maybe. ...' was spoken as just 'No. Yes.'."""
+    import re
+    norm = lambda t: re.sub(r"\s+", " ", t).strip()  # noqa: E731
+    for text in ("No. Yes. Maybe. Absolutely certain of it. Final sentence here.",
+                 "Hi. This is a long sentence. Another one here. And the end.",
+                 "Gravity is 9.81 meters per second squared. Noted."):
+        for chunks in ([text], [w + " " for w in text.split()], list(text)):
+            spk = Speaker(settings)
+            said = []
+            spk.say = lambda t, said=said: said.append(t) if t.strip() else None
+            full = spk.speak_stream(iter(chunks))
+            assert norm(" ".join(said)) == norm(full) == norm(text), said
+            assert not any(s.startswith("81") for s in said)  # "9." never split
+
+
+def test_atomic_persistence_and_quarantine():
+    from tars.util import atomic_write_json, read_json
+    from tars.config import Settings, SETTINGS_FILE
+    path = Path(tempfile.mkdtemp()) / "x.json"
+    atomic_write_json(path, {"a": 1})
+    assert read_json(path, None) == {"a": 1}
+    assert not list(path.parent.glob(".x.json.*.tmp"))       # no temp debris
+    tmp = temp_path(".bin")
+    assert oct(os.stat(tmp).st_mode)[-3:] == "600"           # private temp file
+    os.unlink(tmp)
+    # a half-written settings file must not cost the servo calibration twice:
+    SETTINGS_FILE.write_text('{"pwm": {"up_height": 9')      # truncated
+    fresh = Settings().load()
+    assert fresh.pwm["up_height"] == 205                     # defaults now...
+    quarantined = list(SETTINGS_FILE.parent.glob("settings.json.corrupt-*"))
+    assert quarantined and "up_height" in quarantined[0].read_text()  # ...data kept
+    for q in quarantined:
+        q.unlink()
+
+
+def test_memory_turns_and_notes_files():
+    """A chat message must not rewrite every note's embedding (~23 MB)."""
+    from tars.memory import MEMORY_FILE, TURNS_FILE
+    mem = Memory(settings)
+    mem.add_note("the hangar door code is 4242")
+    notes_mtime = MEMORY_FILE.stat().st_mtime_ns
+    time.sleep(0.01)
+    mem.add_turn("user", "hello")
+    assert MEMORY_FILE.stat().st_mtime_ns == notes_mtime     # notes untouched
+    assert TURNS_FILE.exists()
+    # legacy single-file layout (pre-1.5) still loads its conversation
+    TURNS_FILE.unlink()
+    import json
+    MEMORY_FILE.write_text(json.dumps({"notes": [], "turns": [
+        {"role": "user", "content": "legacy turn"}]}))
+    assert Memory(settings).turns[-1]["content"] == "legacy turn"
+    Memory(settings).clear()
+
+
+def test_embedding_dimension_mismatch_uses_keywords():
+    """After changing TARS_EMBEDDING_MODEL old vectors have another length;
+    zip() used to truncate silently and score garbage."""
+    mem = Memory(settings)
+    mem.notes = [{"ts": "t", "note": "the reactor coolant valve is red",
+                  "emb": [0.0, 0.0, 1.0]}]
+    mem._embed = lambda text: [1.0, 0.0, 0.0, 1.0, 1.0]      # new model, 5-d
+    found = mem.relevant_notes("which coolant valve is the reactor one")
+    assert found and "coolant" in found[0]["note"]
+
+
+def test_emergency_stop_interrupts_motion():
+    """A fall must stop a move that is already running, not just relax the
+    servos while the move keeps commanding them."""
+    import threading
+    gaits = Gaits(ServoDriver(60, sim=True), settings)
+    gaits.apply_gait_params({"lift_delay": 0.004, "return_delay": 0.02})
+    writes = []
+    gaits.d.set_pwm = lambda ch, v: writes.append(time.monotonic())
+    mover = threading.Thread(target=gaits.step_forward)
+    mover.start()
+    time.sleep(0.05)
+    gaits.relax_legs()
+    stopped_at = time.monotonic()
+    mover.join(timeout=5)
+    assert not mover.is_alive()
+    assert not [t for t in writes if t > stopped_at], "servo written after estop"
+    ctx = make_ctx()
+    ctx.gaits = gaits
+    assert "emergency stop" in skills.run("move", {"action": "step_forward"}, ctx)
+    assert "emergency stop" in skills.run("perform", {"name": "wiggle"}, ctx)
+    assert gaits.set_channel(0, 300) is False                # calibration refused
+    assert skills.run("move", {"action": "neutral"}, ctx).startswith("ok")
+    assert not gaits.stopped                                 # neutral = recovery
+
+
+def _web(password=""):
+    ctx = make_ctx()
+    brain = Brain(settings, ctx.memory, ctx)
+    spk = Speaker(settings)
+    spk.muted = True
+    settings.web_password = password
+    app = create_app(settings, brain, ctx.gaits, VoiceLoop(settings, brain, spk))
+    return app.test_client(), ctx
+
+
+def test_web_rejects_cross_site_posts():
+    c, _ = _web()
+    evil = {"Origin": "http://evil.example"}
+    assert c.post("/api/voice/start", headers=evil).status_code == 403
+    assert c.post("/api/move", json={"action": "neutral"}, headers=evil).status_code == 403
+    same = {"Origin": "http://localhost"}                    # the dashboard itself
+    assert c.post("/api/move", json={"action": "neutral"}, headers=same).status_code == 200
+    assert c.post("/api/move", json={"action": "neutral"}).status_code == 200  # curl
+
+
+def test_web_localhost_exemption_is_display_only():
+    c, _ = _web(password="secret")
+    try:
+        assert c.get("/api/status").status_code == 200       # kiosk readout
+        assert c.get("/api/settings").status_code == 401     # tunnels don't bypass
+        assert c.post("/api/move", json={"action": "neutral"}).status_code == 401
+    finally:
+        settings.web_password = ""
+
+
+def test_web_validates_before_applying():
+    c, ctx = _web()
+    before = (settings.humor, settings.honesty)
+    r = c.post("/api/settings", json={"honesty": 10, "humor": "abc"})
+    assert r.status_code == 400
+    assert (settings.humor, settings.honesty) == before      # nothing half-applied
+    assert c.post("/api/settings", json={"language": "xx"}).status_code == 400
+    moved = []
+    ctx.gaits.set_channel = lambda ch, v: moved.append(ch) or True
+    r = c.post("/api/calibrate", json={"channel": 0, "value": 300, "save_as": ["x"]})
+    assert r.status_code == 400 and moved == []              # servo never touched
+    assert c.post("/api/characters", json={"name": "../../etc/x"}).status_code == 404
+    assert c.post("/api/characters", json={"name": "/usr/share/x"}).status_code == 404
+
+
+def _fake_stream(content=None, tool=None):
+    from types import SimpleNamespace as NS
+    if tool:
+        call = NS(index=0, id="call_1",
+                  function=NS(name=tool[0], arguments=tool[1]))
+        return [NS(choices=[NS(delta=NS(content=None, tool_calls=[call]))])]
+    return [NS(choices=[NS(delta=NS(content=content, tool_calls=None))])]
+
+
+def test_llm_survives_malformed_tool_args_and_round_limit():
+    from types import SimpleNamespace as NS
+    from tars import llm as llm_mod
+    ctx = make_ctx()
+    old_url = settings.llm_base_url
+    settings.llm_base_url = "http://fake.invalid/v1"
+    try:
+        # A) malformed arguments -> error result for the model, reply goes on
+        calls = []
+        def create_a(**kw):
+            calls.append(kw)
+            if len(calls) == 1:
+                return _fake_stream(tool=("calculate", '{"expression": "2+2"'))
+            return _fake_stream(content="Four, give or take.")
+        brain = Brain(settings, ctx.memory, ctx)
+        brain._client = NS(chat=NS(completions=NS(create=create_a)))
+        reply = "".join(brain.chat_stream("what is 2+2"))
+        assert reply == "Four, give or take."
+        tool_msg = next(m for m in calls[1]["messages"] if m["role"] == "tool")
+        assert tool_msg["content"].startswith("error: arguments")
+        # B) a model that keeps calling tools still produces a final answer
+        def create_b(**kw):
+            if "tools" in kw:
+                return _fake_stream(tool=("system_status", "{}"))
+            return _fake_stream(content="Final answer.")
+        brain = Brain(settings, ctx.memory, ctx)
+        brain._client = NS(chat=NS(completions=NS(create=create_b)))
+        assert "".join(brain.chat_stream("status")) == "Final answer."
+        assert llm_mod.MAX_TOOL_ROUNDS >= 1
+    finally:
+        settings.llm_base_url = old_url
+
+
+def _glib_keyfile_value(raw: str) -> str:
+    """Decode a value the way GLib's keyfile parser (NetworkManager) does:
+    leading spaces dropped, then \\s \\n \\t \\r \\\\ escapes; anything else
+    is invalid. Verified against real GLib 2.80 during development."""
+    raw = raw.lstrip(" ")
+    out, i = [], 0
+    while i < len(raw):
+        if raw[i] == "\\":
+            nxt = raw[i + 1:i + 2]
+            mapping = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+            if nxt not in mapping:
+                raise ValueError(f"invalid escape \\{nxt}")
+            out.append(mapping[nxt])
+            i += 2
+        else:
+            out.append(raw[i])
+            i += 1
+    return "".join(out)
+
+
+def test_firstboot_wifi_escaping_and_bom():
+    import subprocess
+    for ssid, psk in (("Casa Net", "pa\\ss"), (" lead", " trail "),
+                      ("net\\pc", "ab\\pc"), ("Normale", "semplice123")):
+        boot, home, wifi = (tempfile.mkdtemp() for _ in range(3))
+        with open(f"{boot}/wifi.txt", "wb") as f:           # Notepad: BOM + CRLF
+            f.write(b"\xef\xbb\xbf" + f"{ssid}\r\n{psk}\r\n".encode())
+        with open(f"{boot}/tarsgpt.env", "wb") as f:
+            f.write(b"\xef\xbb\xbfOPENAI_API_KEY=sk-x\r\n")
+        env = {**os.environ, "BOOT_DIR": boot, "TARS_DIR": home,
+               "WIFI_DIR": wifi, "TARS_UID": str(os.getuid())}
+        subprocess.run(["bash", "deploy/os-stage/00-tarsgpt/files/tars-firstboot.sh"],
+                       env=env, check=True, capture_output=True)
+        values = dict(line.split("=", 1) for line in
+                      open(f"{wifi}/tarsgpt-wifi.nmconnection").read().splitlines()
+                      if "=" in line)
+        assert _glib_keyfile_value(values["ssid"]) == ssid
+        assert _glib_keyfile_value(values["psk"]) == psk
+        assert open(f"{home}/.env").read() == "OPENAI_API_KEY=sk-x\n"
+
+
+def test_failed_tts_engine_reports_failure_and_cleans_up():
+    import glob
+    from tars import tts
+    before = set(glob.glob(os.path.join(tempfile.gettempdir(), "tars_tts_*")))
+    old_which = tts.shutil.which
+    tts.shutil.which = lambda name: "/bin/false"             # espeak "fails"
+    try:
+        assert tts._espeak("hello", settings) is None
+    finally:
+        tts.shutil.which = old_which
+    after = set(glob.glob(os.path.join(tempfile.gettempdir(), "tars_tts_*")))
+    assert after == before, "leaked temp audio file"
+
+
+def test_voice_loop_restart_never_doubles_the_mic():
+    import threading
+    vl = VoiceLoop(settings, None, Speaker(settings))
+    vl._wake_capable = lambda: True
+    active, peak = set(), [0]
+    lock = threading.Lock()
+    def fake_wait(gen):
+        with lock:
+            active.add(gen)
+            peak[0] = max(peak[0], len(active))
+        while vl._alive(gen):
+            time.sleep(0.005)
+        with lock:
+            active.discard(gen)
+        return False
+    vl._wait_for_wake_word = fake_wait
+    vl.start()
+    first = vl._thread
+    time.sleep(0.05)
+    vl.stop()
+    vl.start()                                               # immediate restart
+    time.sleep(0.1)
+    first.join(timeout=2)
+    assert not first.is_alive(), "superseded loop kept running"
+    assert peak[0] == 1, "two loops held the microphone at once"
+    vl.push_to_talk()                                        # while looping:
+    assert vl._ptt.is_set()                                  # a virtual wake word
+    vl.stop()
 
 
 def test_dashboard_restores_history():
@@ -1046,8 +1355,11 @@ def test_relax_legs():
     relaxed = []
     gaits.d.relax = lambda ch: relaxed.append(ch)
     gaits.relax_legs()
-    assert relaxed == [settings.ch_center_lift, settings.ch_port_drive,
-                       settings.ch_star_drive]
+    legs = {settings.ch_center_lift, settings.ch_port_drive, settings.ch_star_drive}
+    assert set(relaxed) == legs                  # every leg servo relaxed
+    assert gaits.stopped                         # and the emergency stop engaged
+    gaits.neutral()                              # recovery path clears it
+    assert not gaits.stopped
 
 
 def test_spearman_and_correlate():
@@ -1110,10 +1422,15 @@ def test_gait_params_persistence():
     gaits.save_gait_params()
     reloaded = Gaits(ServoDriver(60, sim=True), settings)
     assert reloaded.gp["lift_delay"] == 0.002
-    GAIT_PARAMS_FILE.write_text("{broken json")   # corrupt file is ignored
+    GAIT_PARAMS_FILE.write_text("{broken json")   # corrupt file is ignored...
     survivor = Gaits(ServoDriver(60, sim=True), settings)
     assert survivor.gp["lift_delay"] == DEFAULT_GAIT_PARAMS["lift_delay"]
-    GAIT_PARAMS_FILE.unlink()
+    # ...and moved aside, never overwritten by the next save
+    assert not GAIT_PARAMS_FILE.exists()
+    quarantined = list(GAIT_PARAMS_FILE.parent.glob("gait_params.json.corrupt-*"))
+    assert quarantined and quarantined[0].read_text() == "{broken json"
+    for q in quarantined:
+        q.unlink()
 
 
 def test_display_route():

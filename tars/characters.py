@@ -21,7 +21,13 @@ def list_characters() -> list[str]:
 
 
 def load_card(name: str) -> dict | None:
-    path = CHAR_DIR / f"{name.lower()}.json"
+    # only names of cards that actually ship in characters/: a raw path
+    # (absolute, or with ..) would otherwise load any JSON on the machine
+    # and inject its 'persona' into the system prompt
+    name = str(name).lower().strip()
+    if name not in list_characters():
+        return None
+    path = CHAR_DIR / f"{name}.json"
     if not path.exists():
         return None
     try:

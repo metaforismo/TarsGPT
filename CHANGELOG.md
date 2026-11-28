@@ -2,6 +2,67 @@
 
 All notable changes to TarsGPT. Dates are merge dates.
 
+## 1.5.0 — Gargantua — 2026-11
+
+The audit release: an independent review of the whole codebase plus a hard
+look at what had never actually been exercised. Every fix below ships with a
+regression test that fails on the 1.4.0 code.
+
+**Fixed — would have bitten a real build**
+- **TarsGPT OS image could never have built**: pi-gen pipes `NN-run-chroot.sh`
+  *into* the chroot (ours called `on_chroot` from inside it), runs `prerun.sh`
+  and `NN-run.sh` only when executable (ours were 644 and silently skipped),
+  and its current branch targets trixie (we forced bookworm). A test now
+  mirrors pi-gen's rules, including executable bits in the git index
+- **Spoken replies were truncated**: after a short sentence ("No.") the
+  splitter dropped the rest of the buffer — "No. Yes. Maybe. …" was spoken
+  as "No. Yes." Every character now reaches the speaker exactly once
+- **Wi-Fi from `wifi.txt` could fail to connect**: credentials went into the
+  NetworkManager keyfile unescaped (`pa\ss` read back as `pa ss`) and a
+  UTF-8 BOM from Windows editors ended up in the SSID. Verified against
+  GLib's own keyfile parser
+- **A fall didn't stop a move already running**: the watchdog relaxed the
+  servos while the move kept commanding them. Now an emergency stop halts
+  motion at the next servo tick and refuses everything but `neutral`
+- **A power cut mid-save could wipe memory, facts or servo calibration**:
+  all persistence is now atomic (temp file + fsync + replace), and an
+  unreadable file is quarantined as `*.corrupt-<time>` instead of being
+  overwritten by the next save
+- **Changing `TARS_EMBEDDING_MODEL` silently broke memory recall**: vectors
+  of different lengths were truncated by `zip()`; mismatches now fall back to
+  keyword matching
+
+**Security**
+- Character cards: only shipped names are accepted (a path could load any
+  JSON on the machine into the system prompt)
+- Cross-site `POST`s are refused, so a web page can't drive the robot
+- The localhost login exemption covers only the kiosk display, not anything
+  arriving through an SSH tunnel or reverse proxy; constant-time password
+  comparison
+- `tempfile.mktemp` (deprecated, racy) replaced everywhere
+
+**Robustness**
+- LLM: one malformed tool-call argument no longer aborts the whole reply;
+  hitting the tool-round limit forces a final answer instead of silence
+- Voice loop: a quick stop/start can no longer leave two threads on the
+  microphone; the dashboard "Talk" button acts as a virtual wake word while
+  the loop listens
+- A chat message rewrote every stored embedding (~23 MB at 500 notes, twice
+  per exchange); the conversation now lives in its own small `turns.json`
+- HTTP endpoints validate input before applying anything (400, not 500 or a
+  half-applied change); failed TTS engines report failure and clean up
+
+**Project**
+- **CI had been red since 1.2.0** (tests needed `pyyaml`, which CI never
+  installed) — and releases shipped anyway. Releases now run the full CI
+  first and stop if it fails
+- ruff pinned (CI + pre-commit) with an explicit rule set, so a new ruff
+  release can't break the build; Python 3.13 (Raspberry Pi OS trixie) added
+  to the matrix; `compileall` covers the whole package
+- SPDX license metadata (PEP 639); GitHub Actions updated to current majors
+- README pointed at the wrong website domain (now `tars-gpt.vercel.app`)
+- Suite at 84 tests
+
 ## 1.4.0 — Endurance — 2026-06
 
 The identity release: TarsGPT OS gets a name and a face.
