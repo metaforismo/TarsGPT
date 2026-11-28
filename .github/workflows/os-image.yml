@@ -24,7 +24,7 @@ jobs:
   build-image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Build image with pi-gen
         id: build
         uses: usimd/pi-gen-action@v1
@@ -34,12 +34,18 @@ jobs:
           hostname: tars
           username: pi
           password: ${{ inputs.password }}
-          release: bookworm
+          # release: left at the action default (trixie), which is what the
+          # current pi-gen branch targets - pinning an older one triggers
+          # pi-gen's "RELEASE does not match" path
+          pi-gen-release: TarsGPT OS
+          enable-ssh: 1
+          export-last-stage-only: true
+          increase-runner-disk-size: true
           compression: xz
           enable-pigen-cache: true
           verbose-output: true
       - name: Upload image artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tarsgpt-os-image
           path: ${{ steps.build.outputs.image-path }}
