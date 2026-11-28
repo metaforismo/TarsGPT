@@ -140,9 +140,12 @@ livelli:
 1. **In allenamento** — la tassa di stabilità e le penalità caduta plasmano
    l'andatura stessa verso il non cadere.
 2. **A runtime** — con l'MPU-6050 montato, un **watchdog cadute** controlla
-   l'assetto ogni 2 s: una caduta confermata rilassa i servo delle gambe
-   (sforzare contro il pavimento spana gli ingranaggi), lo annuncia, e si
-   riarma da solo quando rimetti TARS in piedi.
+   l'assetto ogni 2 s: una caduta confermata attiva un **arresto
+   d'emergenza** - qualsiasi movimento in corso si ferma al tick successivo,
+   i servo delle gambe si rilassano (sforzare contro il pavimento spana gli
+   ingranaggi), TARS lo annuncia (e avvisa su Discord se configurato), e ogni
+   movimento tranne `neutral` viene rifiutato. Rimetti TARS in piedi: il
+   watchdog invia `neutral`, che sblocca l'arresto. Puoi inviarlo anche tu.
 3. **Preset di training stability-first** — pesa fluidità e robustezza più
    della velocità pura:
 
@@ -259,8 +262,13 @@ scanline CRT, cursore lampeggiante — più una waveform animata legata allo
 stato vocale: barre vivaci mentre parla, pulsazione sincronizzata in ascolto,
 "inseguimento" mentre pensa e respiro lento a riposo. Il nome pulsa mentre
 TARS ascolta.
-Localhost è esente dalla password della dashboard, quindi il kiosk funziona
-anche con `TARS_WEB_PASSWORD` impostata.
+Con `TARS_WEB_PASSWORD` impostata, lo schermo del robot funziona comunque:
+le richieste da localhost possono leggere `/display` e `/api/status` senza
+login - e nient'altro, così un tunnel SSH o un reverse proxy (che arrivano
+anch'essi da 127.0.0.1) non possono aggirare la password. Indipendentemente
+dalla password, la dashboard rifiuta le richieste che modificano lo stato
+provenienti da altri siti (`POST` cross-origin): una pagina che visiti non
+può pilotare il robot.
 
 ## Scrivere una skill (il bello del sistema)
 
@@ -299,7 +307,7 @@ Riavvia. Fine — niente file di registrazione, niente catene di dispatch da mod
 
 ## Riferimento configurazione
 
-Tutto via `.env` (vedi `.env.example`): `OPENAI_API_KEY`, `TARS_LLM_BASE_URL`, `TARS_MODEL`, `TARS_EMBEDDING_MODEL`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `TARS_PIPER_VOICE`, `TARS_LANGUAGE`, `TARS_WAKE_WORD`, `TARS_ACK` (il "Sì?" pronunciato dopo la wake word: auto/off/testo), `TARS_FOLLOWUP_WINDOW`, `TARS_TTS`, `TARS_STT`, `TARS_SIM`, `TARS_GAMEPAD`, `TARS_WEB_PORT`, `TARS_WEB_PASSWORD`, `HA_URL`, `HA_TOKEN`, `TARS_MUSIC_DIR`. Personalità e calibrazione PWM persistono in `data/settings.json`; la memoria a lungo termine (con embedding) in `data/memory.json`.
+Tutto via `.env` (vedi `.env.example`): `OPENAI_API_KEY`, `TARS_LLM_BASE_URL`, `TARS_MODEL`, `TARS_EMBEDDING_MODEL`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `TARS_PIPER_VOICE`, `TARS_LANGUAGE`, `TARS_WAKE_WORD`, `TARS_ACK` (il "Sì?" pronunciato dopo la wake word: auto/off/testo), `TARS_FOLLOWUP_WINDOW`, `TARS_TTS`, `TARS_STT`, `TARS_SIM`, `TARS_GAMEPAD`, `TARS_WEB_PORT`, `TARS_WEB_PASSWORD`, `HA_URL`, `HA_TOKEN`, `TARS_MUSIC_DIR`. Personalità e calibrazione PWM persistono in `data/settings.json`; la memoria a lungo termine (con embedding) in `data/memory.json`, la conversazione recente in `data/turns.json`. Tutti i file sono scritti in modo atomico: un'interruzione di corrente durante il salvataggio non li azzera, e un file illeggibile viene rinominato `*.corrupt-<ora>` invece di essere sovrascritto.
 
 ## Avvio automatico al boot
 

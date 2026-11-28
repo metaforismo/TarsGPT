@@ -8,7 +8,7 @@
 
 TarsGPT is a **complete, self-contained robot project**: an original Python runtime (voice AI, personality, movement, web dashboard) plus full bilingual documentation to design, print, wire, assemble and finish a walking TARS-style robot. Based on [**Charlie Diaz's original TARS replica**](https://www.hackster.io/charlesdiaz/how-to-build-your-own-replica-of-tars-from-interstellar-224833) — the idea that started it all — rebuilt as an original codebase and extended with everything below.
 
-🌐 **Website**: [tarsgpt.vercel.app](https://tarsgpt.vercel.app) — with an interactive 3D exploded view of the robot (source in [`site/`](site/), one-click deploy on Vercel)
+🌐 **Website**: [tars-gpt.vercel.app](https://tars-gpt.vercel.app) — with an interactive 3D exploded view of the robot (source in [`site/`](site/), one-click deploy on Vercel)
 
 ## ✨ Features
 
@@ -100,7 +100,7 @@ docs/                # bilingual documentation (en/, it/)
 
 TarsGPT è un **progetto robot completo e autonomo**: un runtime Python originale (IA vocale, personalità, movimento, dashboard web) più documentazione bilingue completa per progettare, stampare, cablare, assemblare e rifinire un robot stile TARS che cammina. Basato sulla [**replica TARS originale di Charlie Diaz**](https://www.hackster.io/charlesdiaz/how-to-build-your-own-replica-of-tars-from-interstellar-224833) — l'idea da cui tutto è partito — ricostruita come codebase originale ed estesa con tutto ciò che segue.
 
-🌐 **Sito web**: [tarsgpt.vercel.app](https://tarsgpt.vercel.app) — con vista 3D interattiva esplodibile del robot (sorgente in [`site/`](site/))
+🌐 **Sito web**: [tars-gpt.vercel.app](https://tars-gpt.vercel.app) — con vista 3D interattiva esplodibile del robot (sorgente in [`site/`](site/))
 
 ## ✨ Funzionalità
 

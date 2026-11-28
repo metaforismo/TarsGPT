@@ -182,7 +182,7 @@
 <!-- ============ HERO: copy left, robot right ============ -->
 <div id="viewer">
   <div class="heroCopy"><div class="inner">
-    <div class="eyebrow">Open source · Raspberry Pi · 59 tests green</div>
+    <div class="eyebrow">Open source · Raspberry Pi · tested on every commit</div>
     <h1>Build your own TARS.</h1>
     <p>A walking, talking robot from <i>Interstellar</i> — with a brain, a sense of humor,
        and a gait it learned by itself.</p>
@@ -268,7 +268,7 @@
     $ python -m tars.learn --reward mujoco --iterations 300 --dr 6<br><br>
     <span class="c"># how honest is the sim about YOUR build?</span><br>
     $ python -m tars.learn --correlate<br>
-    &nbsp;&nbsp;Spearman rank correlation sim vs real: rho = +0.71<br>
+    &nbsp;&nbsp;Spearman rank correlation sim vs real: rho = +0.71 <span class="c"># example</span><br>
     &nbsp;&nbsp;Verdict: strong — the sim is a useful pre-filter for this build<br><br>
     <span class="c"># then verify the winner on the real floor</span><br>
     $ python -m tars.learn --reward camera --steps 3

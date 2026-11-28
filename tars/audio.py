@@ -2,8 +2,8 @@
 import logging
 import shutil
 import subprocess
-import tempfile
 import wave
+from .util import temp_path
 
 log = logging.getLogger("tars.audio")
 
@@ -53,7 +53,7 @@ def record_until_silence(wait_seconds: float | None = None) -> str | None:
     if not spoke:
         return None
 
-    path = tempfile.mktemp(suffix=".wav", prefix="tars_stt_")
+    path = temp_path(suffix=".wav", prefix="tars_stt_")
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)

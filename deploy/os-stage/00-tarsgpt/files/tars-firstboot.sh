@@ -17,16 +17,27 @@ TARS_UID="${TARS_UID:-1000}"
 
 [ -d "$BOOT_DIR" ] || BOOT_DIR=/boot
 
+# Windows editors may prepend a UTF-8 byte-order mark and use CRLF endings.
+clean() { sed -e '1s/^\xEF\xBB\xBF//' -e 's/\r$//' "$@"; }
+
+# NetworkManager keyfiles are GLib keyfiles: backslash is the escape
+# character and leading/trailing spaces are trimmed unless written as \s.
+# Without this a password like 'pa\ss' would silently become 'pa ss'.
+keyfile_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/^ /\\s/' -e 's/ $/\\s/'
+}
+
 if [ -f "$BOOT_DIR/tarsgpt.env" ]; then
-    install -m 600 "$BOOT_DIR/tarsgpt.env" "$TARS_DIR/.env"
+    clean "$BOOT_DIR/tarsgpt.env" > "$TARS_DIR/.env"
+    chmod 600 "$TARS_DIR/.env"
     chown "$TARS_UID:$TARS_UID" "$TARS_DIR/.env" 2>/dev/null || true
     mv "$BOOT_DIR/tarsgpt.env" "$BOOT_DIR/tarsgpt.env.applied"
     echo "tars-firstboot: .env installed"
 fi
 
 if [ -f "$BOOT_DIR/wifi.txt" ]; then
-    SSID=$(sed -n 1p "$BOOT_DIR/wifi.txt" | tr -d '\r')
-    PSK=$(sed -n 2p "$BOOT_DIR/wifi.txt" | tr -d '\r')
+    SSID=$(clean "$BOOT_DIR/wifi.txt" | sed -n 1p)
+    PSK=$(clean "$BOOT_DIR/wifi.txt" | sed -n 2p)
     if [ -n "$SSID" ]; then
         mkdir -p "$WIFI_DIR"
         CONN="$WIFI_DIR/tarsgpt-wifi.nmconnection"
@@ -35,11 +46,11 @@ if [ -f "$BOOT_DIR/wifi.txt" ]; then
             echo "id=tarsgpt-wifi"
             echo "type=wifi"
             echo "[wifi]"
-            echo "ssid=$SSID"
+            echo "ssid=$(keyfile_escape "$SSID")"
             if [ -n "$PSK" ]; then
                 echo "[wifi-security]"
                 echo "key-mgmt=wpa-psk"
-                echo "psk=$PSK"
+                echo "psk=$(keyfile_escape "$PSK")"
             fi
             echo "[ipv4]"
             echo "method=auto"

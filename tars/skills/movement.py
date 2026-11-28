@@ -16,6 +16,9 @@ from ..movement import sequences
 def move(ctx, action, repeat=1):
     if ctx.gaits is None:
         return "error: no servo hardware attached"
+    if ctx.gaits.stopped and action != "neutral":   # neutral = recovery
+        return ("error: emergency stop engaged - TARS has fallen and the leg "
+                "servos are relaxed. Set it upright, then send 'neutral'.")
     for _ in range(int(repeat)):
         getattr(ctx.gaits, action)()
     return f"ok: executed {action} x{repeat}"
@@ -29,4 +32,6 @@ def move(ctx, action, repeat=1):
 def perform(ctx, name):
     if ctx.gaits is None:
         return "error: no servo hardware attached"
+    if ctx.gaits.stopped:
+        return "error: emergency stop engaged - set TARS upright, then move 'neutral'"
     return sequences.perform(name, ctx.gaits)

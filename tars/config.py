@@ -1,7 +1,7 @@
 """TARS configuration: environment variables, defaults and persisted settings."""
-import json
 import os
 from dataclasses import dataclass, field, asdict
+from .util import atomic_write_json, read_json
 from pathlib import Path
 
 try:
@@ -92,24 +92,23 @@ class Settings:
                  "persona_extra", "wake_word", "language", "pwm")
 
     def load(self):
-        if SETTINGS_FILE.exists():
-            try:
-                stored = json.loads(SETTINGS_FILE.read_text())
-                for key in self.PERSISTED:
-                    if key not in stored:
-                        continue
-                    if key == "pwm":
-                        # merge so new default keys survive old settings files
-                        self.pwm = {**self.pwm, **stored["pwm"]}
-                    else:
-                        setattr(self, key, stored[key])
-            except (json.JSONDecodeError, OSError):
-                pass
+        stored = read_json(SETTINGS_FILE, {})
+        if not isinstance(stored, dict):
+            return self
+        for key in self.PERSISTED:
+            if key not in stored:
+                continue
+            if key == "pwm":
+                # merge so new default keys survive old settings files
+                self.pwm = {**self.pwm, **stored["pwm"]}
+            else:
+                setattr(self, key, stored[key])
         return self
 
     def save(self):
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        SETTINGS_FILE.write_text(json.dumps({k: getattr(self, k) for k in self.PERSISTED}, indent=2))
+        # atomic: a power cut mid-save must never wipe the servo calibration
+        atomic_write_json(SETTINGS_FILE,
+                          {k: getattr(self, k) for k in self.PERSISTED}, indent=2)
 
     def public(self):
         d = asdict(self)

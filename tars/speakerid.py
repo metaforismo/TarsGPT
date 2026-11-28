@@ -6,11 +6,11 @@ and identifies the closest enrolled profile by cosine similarity. Designed
 to tell apart the handful of people living with the robot, not for
 security. Profiles persist in data/speakers.json.
 """
-import json
 import logging
 import threading
 import wave
 from .config import DATA_DIR
+from .util import atomic_write_json, read_json
 
 log = logging.getLogger("tars.speakerid")
 
@@ -40,15 +40,11 @@ class SpeakerID:
         return _numpy() is not None
 
     def _load(self):
-        if SPEAKERS_FILE.exists():
-            try:
-                self.profiles = json.loads(SPEAKERS_FILE.read_text())
-            except (json.JSONDecodeError, OSError):
-                self.profiles = {}
+        stored = read_json(SPEAKERS_FILE, {})
+        self.profiles = stored if isinstance(stored, dict) else {}
 
     def _save(self):
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        SPEAKERS_FILE.write_text(json.dumps(self.profiles, indent=2))
+        atomic_write_json(SPEAKERS_FILE, self.profiles)
 
     # ---------- fingerprinting ----------
 
@@ -82,7 +78,7 @@ class SpeakerID:
         # collapse the spectrum into BANDS log-energy bands
         edges = np.linspace(0, len(spectrum), BANDS + 1, dtype=int)
         bands = np.array([np.log1p(spectrum[a:b].mean())
-                          for a, b in zip(edges[:-1], edges[1:])])
+                          for a, b in zip(edges[:-1], edges[1:], strict=True)])
         norm = np.linalg.norm(bands)
         if norm == 0:
             return None

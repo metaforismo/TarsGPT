@@ -5,11 +5,11 @@ Unlike free-text memory notes, triples are structured ("Francesco", "owns",
 dashboard can render the graph. Facts relevant to the current message are
 injected into the LLM context automatically.
 """
-import json
 import re
 import threading
 import time
 from .config import DATA_DIR
+from .util import atomic_write_json, read_json
 
 KNOWLEDGE_FILE = DATA_DIR / "knowledge.json"
 MAX_TRIPLES = 2000
@@ -22,16 +22,11 @@ class KnowledgeGraph:
         self._load()
 
     def _load(self):
-        if KNOWLEDGE_FILE.exists():
-            try:
-                self.triples = json.loads(KNOWLEDGE_FILE.read_text()).get("triples", [])
-            except (json.JSONDecodeError, OSError):
-                self.triples = []
+        stored = read_json(KNOWLEDGE_FILE, {})
+        self.triples = stored.get("triples", []) if isinstance(stored, dict) else []
 
     def _save(self):
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        KNOWLEDGE_FILE.write_text(json.dumps({"triples": self.triples},
-                                             indent=2, ensure_ascii=False))
+        atomic_write_json(KNOWLEDGE_FILE, {"triples": self.triples}, indent=1)
 
     def add(self, subject: str, relation: str, obj: str) -> bool:
         """Store a fact; returns False if it was already known."""

@@ -20,7 +20,7 @@ healthy.
 git clone https://github.com/metaforismo/TarsGPT
 cd TarsGPT
 python -m venv .venv && source .venv/bin/activate
-pip install -e . ruff
+pip install -e . ruff==0.17.6   # same pin as CI
 pip install numpy            # speaker-ID / gait tests
 pre-commit install           # optional: lint on every commit
 ```

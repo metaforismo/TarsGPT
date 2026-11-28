@@ -3,6 +3,7 @@ curve in the dashboard (/api/training)."""
 import json
 import time
 from ..config import DATA_DIR
+from ..util import atomic_write_json
 
 TRAINING_LOG_FILE = DATA_DIR / "gait_training.json"
 
@@ -22,8 +23,7 @@ class TrainingLog:
             # kept so --correlate can replay real sessions through the sim
             entry["params"] = {k: float(v) for k, v in params.items()}
         self.data["entries"].append(entry)
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        TRAINING_LOG_FILE.write_text(json.dumps(self.data, indent=2))
+        atomic_write_json(TRAINING_LOG_FILE, self.data, indent=1)
 
     @staticmethod
     def load() -> dict | None:

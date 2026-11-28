@@ -74,12 +74,14 @@ class Brain:
                 messages.append({"role": "assistant", "content": content or None,
                                  "tool_calls": tool_calls})
                 for tc in tool_calls:
-                    name = tc["function"]["name"]
-                    args = json.loads(tc["function"]["arguments"] or "{}")
-                    log.info("skill call: %s(%s)", name, args)
-                    result = skills.run(name, args, self.ctx)
                     messages.append({"role": "tool", "tool_call_id": tc["id"],
-                                     "content": result})
+                                     "content": self._run_tool_call(tc)})
+            else:
+                # every round asked for more tools: give the model one last
+                # turn WITHOUT tools so it must answer with the results it
+                # already has, instead of the reply silently coming back empty
+                log.warning("tool round limit reached, forcing a final answer")
+                yield from self._stream_round(messages, reply_parts, use_tools=False)
         except Exception as e:
             log.exception("LLM stream failed")
             yield f"Cognitive fault: {e}"
@@ -88,10 +90,24 @@ class Brain:
             if reply:
                 self.memory.add_turn("assistant", reply)
 
-    def _create_stream(self, messages: list):
+    def _run_tool_call(self, tc: dict) -> str:
+        """Execute one requested tool. Malformed arguments become an error
+        result the model can read and retry - one bad call must not abort
+        the whole reply."""
+        name = tc["function"]["name"]
+        try:
+            args = json.loads(tc["function"]["arguments"] or "{}")
+        except ValueError as e:
+            return f"error: arguments for {name} were not valid JSON ({e}); retry"
+        if not isinstance(args, dict):
+            return f"error: arguments for {name} must be a JSON object; retry"
+        log.info("skill call: %s(%s)", name, args)
+        return skills.run(name, args, self.ctx)
+
+    def _create_stream(self, messages: list, use_tools: bool = True):
         kwargs = dict(model=self.s.openai_model, messages=messages,
                       max_tokens=500, stream=True)
-        if self._tools_supported:
+        if self._tools_supported and use_tools:
             kwargs["tools"] = skills.tool_schemas()
         try:
             return self.client.chat.completions.create(**kwargs)
@@ -107,10 +123,11 @@ class Brain:
                 return self.client.chat.completions.create(**kwargs)
             raise
 
-    def _stream_round(self, messages: list, reply_parts: list):
+    def _stream_round(self, messages: list, reply_parts: list,
+                      use_tools: bool = True):
         """One streamed completion. Yields content chunks; returns
         (content, tool_calls) where tool_calls is in API message format."""
-        stream = self._create_stream(messages)
+        stream = self._create_stream(messages, use_tools)
 
         content = ""
         calls: dict[int, dict] = {}

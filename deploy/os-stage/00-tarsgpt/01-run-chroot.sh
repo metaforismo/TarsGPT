@@ -1,7 +1,7 @@
 #!/bin/bash -e
-# TarsGPT OS: preinstall the runtime so the robot is ready on first boot.
-on_chroot << EOF
-set -e
+# Runs INSIDE the image's chroot: pi-gen pipes this file's content into
+# `on_chroot` (build.sh: `on_chroot < NN-run-chroot.sh`), so plain commands
+# only - calling on_chroot from here would fail ("command not found").
 cd /home/pi
 git clone --depth 1 https://github.com/metaforismo/TarsGPT
 cd TarsGPT
@@ -15,8 +15,8 @@ chown -R 1000:1000 /home/pi/TarsGPT
 cp deploy/tars.service /etc/systemd/system/tars.service
 systemctl enable tars
 
-# I2C for the PCA9685 and the IMU
+# I2C for the PCA9685 servo driver and the MPU-6050 IMU
 CONFIG=/boot/firmware/config.txt
-[ -f "\$CONFIG" ] || CONFIG=/boot/config.txt
-grep -q "^dtparam=i2c_arm=on" "\$CONFIG" || echo "dtparam=i2c_arm=on" >> "\$CONFIG"
-EOF
+[ -f "$CONFIG" ] || CONFIG=/boot/config.txt
+grep -q "^dtparam=i2c_arm=on" "$CONFIG" || echo "dtparam=i2c_arm=on" >> "$CONFIG"
+grep -q "^i2c-dev" /etc/modules || echo "i2c-dev" >> /etc/modules

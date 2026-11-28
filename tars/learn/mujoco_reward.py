@@ -16,6 +16,7 @@ import random
 import statistics
 
 from ..config import DATA_DIR
+from ..util import atomic_write_json
 from ..movement.gaits import Gaits
 from .mujoco_sim import MujocoDriver
 
@@ -34,8 +35,7 @@ def load_sim_calibration() -> dict | None:
 
 
 def save_sim_calibration(constants: dict):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    SIM_CALIBRATION_FILE.write_text(json.dumps(constants, indent=2))
+    atomic_write_json(SIM_CALIBRATION_FILE, constants, indent=2)
 
 
 class MujocoReward:

@@ -11,6 +11,7 @@ The reward is in pixels - a relative unit, which is all an optimizer needs
 import json
 import logging
 from ..config import DATA_DIR
+from ..util import atomic_write_json
 
 log = logging.getLogger("tars.learn.camera")
 
@@ -29,8 +30,7 @@ def load_camera_scale() -> float | None:
 
 
 def save_camera_scale(px_per_cm: float):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    CAMERA_SCALE_FILE.write_text(json.dumps({"px_per_cm": px_per_cm}))
+    atomic_write_json(CAMERA_SCALE_FILE, {"px_per_cm": px_per_cm})
 
 
 def estimate_shift(image_a, image_b) -> tuple[float, float]:
