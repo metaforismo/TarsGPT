@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build image with pi-gen
         id: build
-        uses: usimd/pi-gen-action@v1
+        uses: usimd/pi-gen-action@v2
         with:
           image-name: tarsgpt-os
           stage-list: stage0 stage1 stage2 ./deploy/os-stage
